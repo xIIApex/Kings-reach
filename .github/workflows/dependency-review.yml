@@ -1,0 +1,17 @@
+name: Upstream dependency inventory
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve upstream dependency manifests for review
+        run: |
+          git clone --depth 1 https://github.com/jolocorp/swarm.git upstream
+          cd upstream
+          git rev-parse HEAD
+          find . -maxdepth 2 -type f \( -name pyproject.toml -o -name requirements.txt -o -name uv.lock \) -print
+          if test -f pyproject.toml; then python -c 'import tomllib; d=tomllib.load(open("pyproject.toml", "rb")); print(d.get("project", {}).get("requires-python")); print(*d.get("project", {}).get("dependencies", []), sep="\n")'; fi
