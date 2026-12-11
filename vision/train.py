@@ -1,4 +1,5 @@
-import os, re, sys, time, traceback
+import os, re, sys, time, traceback, getpass
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright, expect
 
@@ -18,18 +19,22 @@ def unique_visible(locator):
 
 def resource(page, name):
     # Read actual visible DOM labels; do not depend on the accessibility name.
-    pattern = re.compile(r"^" + re.escape(name) + r":\s*([\d,]+)\s*/\s*([\d,]+)$", re.I)
+    pattern = re.compile(r"^" + re.escape(name) + r"\s*:?\s*([\d,]+)\s*/\s*([\d,]+)$", re.I)
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
             raise RuntimeError("Unexpected origin during resource check")
-        labels = page.locator('button, [role="button"], [aria-label]').evaluate_all("""els => els.filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map(e => [e.getAttribute('aria-label'), e.innerText || e.textContent || ''])""")
+        labels = page.locator('button, [role="button"], [aria-label], [title], [role="progressbar"]').evaluate_all("""els => els.filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map(e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.innerText || e.textContent || ''])""")
         matches = set()
         for pair in labels:
             for label in pair:
                 m = pattern.fullmatch(" ".join((label or "").split()))
                 if m:
                     matches.add(tuple(int(x.replace(",", "")) for x in m.groups()))
+        if not matches:
+            body_text = " ".join(page.locator("body").inner_text().split())
+            fallback = re.compile(r"\b" + re.escape(name) + r"\s*:?\s*([\d,]+)\s*/\s*([\d,]+)\b", re.I)
+            matches.update(tuple(int(x.replace(",", "")) for x in m.groups()) for m in fallback.finditer(body_text))
         if len(matches) == 1:
             current, maximum = next(iter(matches))
             if maximum > 0 and 0 <= current <= maximum:
@@ -37,6 +42,10 @@ def resource(page, name):
         if len(matches) > 1:
             raise RuntimeError("Conflicting " + name + " resource readings")
         page.wait_for_timeout(350)
+    body_text = " ".join(page.locator("body").inner_text().split())
+    # Print only numeric resource fragments, never page contents or credentials.
+    fragments = re.findall(r"\b(?:Energy|Morale|Vigor|Health|Mana)\s*:?\s*[\d,]+(?:\s*/\s*[\d,]+)?", body_text, re.I)
+    print("Visible resource fragments:", ", ".join(dict.fromkeys(fragments)) or "none", flush=True)
     raise RuntimeError("Could not read visible " + name + " resource bar")
 
 def refill_morale(page, budget):
@@ -81,61 +90,100 @@ def refill_morale(page, budget):
 def main():
     if STAT not in ALLOWED:
         raise RuntimeError("Unrecognised training stat")
-    if not os.getenv("KING_USERNAME") or not os.getenv("KING_PASSWORD"):
-        raise RuntimeError("KING_USERNAME and KING_PASSWORD must be supplied securely")
     with sync_playwright() as p:
         executable = os.getenv("VISION_CHROMIUM_PATH")
         options = {"headless": True}
         if executable:
             options.update(executable_path=executable, args=["--no-sandbox", "--disable-dev-shm-usage"])
         browser = p.chromium.launch(**options)
-        page = browser.new_page()
+        local = bool(executable)
+        state = Path.home() / ".vision-private" / "session.json" if local else None
+        if state is not None:
+            os.umask(0o077)
+            state.parent.mkdir(mode=0o700, exist_ok=True)
+            state.parent.chmod(0o700)
+        context_options = {"viewport": {"width": 412, "height": 915}, "is_mobile": True, "has_touch": True} if local else {}
+        if state is not None and state.is_file():
+            state.chmod(0o600)
+            context_options["storage_state"] = str(state)
+            print("Loading saved local session", flush=True)
+        context = browser.new_context(**context_options)
+        page = context.new_page()
         page.set_default_timeout(15000)
         print("Opening Kingsreach", flush=True)
         page.goto(BASE, wait_until="domcontentloaded")
         page.wait_for_timeout(1500)
-        passwords = page.locator('input[type="password"]:visible')
-        if passwords.count() == 0:
-            links = page.get_by_role("link", name=re.compile(r"^(log\s*in|sign\s*in)$", re.I))
-            if links.count():
-                unique_visible(links).click()
-        passwords.first.wait_for(state="visible")
+        identity = page.get_by_text(CHARACTER, exact=True)
+        try:
+            identity.first.wait_for(state="visible", timeout=5000)
+        except Exception:
+            pass
+        already_signed_in = any(e.is_visible() for e in identity.all()) and page.locator('input[type="password"]:visible').count() == 0
+        if already_signed_in:
+            print("Existing session recognised", flush=True)
+        else:
+            passwords = page.locator('input[type="password"]:visible')
+            if passwords.count() == 0:
+                links = page.get_by_role("link", name=re.compile(r"^(log\s*in|sign\s*in)$", re.I))
+                if links.count():
+                    unique_visible(links).click()
+            passwords.first.wait_for(state="visible")
+            if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
+                raise RuntimeError("Unexpected login origin; credentials not entered")
+            password = unique_visible(passwords)
+            forms = password.locator("xpath=ancestor::form[1]")
+            scope = forms.first if forms.count() else page
+            print("Password field identified", flush=True)
+            fields = scope.locator('input:visible:not([disabled]):not([readonly])')
+            candidates = []
+            preferred = []
+            for field in fields.all():
+                kind = (field.get_attribute("type") or "text").lower()
+                if kind not in ("text", "email", "tel"):
+                    continue
+                hints = " ".join(field.get_attribute(a) or "" for a in ("name", "id", "autocomplete", "placeholder", "aria-label"))
+                candidates.append(field)
+                if re.search(r"user|email|login|account|character", hints, re.I):
+                    preferred.append(field)
+            choices = preferred or candidates
+            print("Login field candidates:", len(choices), flush=True)
+            if len(choices) != 1:
+                raise RuntimeError("Could not uniquely identify the login field; no credentials entered")
+            submits = [b for b in scope.locator('button[type="submit"], input[type="submit"], button:not([type])').all() if b.is_visible() and b.is_enabled()] if forms.count() else []
+            named = [b for b in scope.get_by_role("button", name=re.compile(r"^(log\s*in|sign\s*in|enter kingsreach|enter game|continue)$", re.I)).all() if b.is_visible() and b.is_enabled()]
+            buttons = named or submits
+            print("Login submit candidates:", len(buttons), flush=True)
+            if len(buttons) != 1:
+                raise RuntimeError("Could not uniquely identify the login button; no credentials entered")
+            if forms.count():
+                action = urljoin(page.url, scope.get_attribute("action") or page.url)
+                if urlparse(action).scheme != "https" or urlparse(action).netloc != urlparse(BASE).netloc:
+                    raise RuntimeError("Unexpected login form destination; credentials not entered")
+            username = os.getenv("KING_USERNAME")
+            secret = os.getenv("KING_PASSWORD")
+            if local and sys.stdin.isatty():
+                if not username:
+                    username = input("Kingsreach login: ")
+                if not secret:
+                    secret = getpass.getpass("Password: ")
+            if not username or not secret:
+                raise RuntimeError("Login required; start an interactive dry run or supply credentials securely")
+            choices[0].fill(username)
+            password.fill(secret)
+            del secret
+            print("Submitting login", flush=True)
+            buttons[0].click()
+            page.get_by_text(CHARACTER, exact=True).first.wait_for(state="visible", timeout=25000)
         if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
-            raise RuntimeError("Unexpected login origin; credentials not entered")
-        password = unique_visible(passwords)
-        forms = password.locator("xpath=ancestor::form[1]")
-        scope = forms.first if forms.count() else page
-        print("Password field identified", flush=True)
-        fields = scope.locator('input:visible:not([disabled]):not([readonly])')
-        candidates = []
-        preferred = []
-        for field in fields.all():
-            kind = (field.get_attribute("type") or "text").lower()
-            if kind not in ("text", "email", "tel"):
-                continue
-            hints = " ".join(field.get_attribute(a) or "" for a in ("name", "id", "autocomplete", "placeholder", "aria-label"))
-            candidates.append(field)
-            if re.search(r"user|email|login|account|character", hints, re.I):
-                preferred.append(field)
-        choices = preferred or candidates
-        print("Login field candidates:", len(choices), flush=True)
-        if len(choices) != 1:
-            raise RuntimeError("Could not uniquely identify the login field; no credentials entered")
-        submits = [b for b in scope.locator('button[type="submit"], input[type="submit"], button:not([type])').all() if b.is_visible() and b.is_enabled()] if forms.count() else []
-        named = [b for b in scope.get_by_role("button", name=re.compile(r"^(log\s*in|sign\s*in|enter kingsreach|enter game|continue)$", re.I)).all() if b.is_visible() and b.is_enabled()]
-        buttons = named or submits
-        print("Login submit candidates:", len(buttons), flush=True)
-        if len(buttons) != 1:
-            raise RuntimeError("Could not uniquely identify the login button; no credentials entered")
-        if forms.count():
-            action = urljoin(page.url, scope.get_attribute("action") or page.url)
-            if urlparse(action).scheme != "https" or urlparse(action).netloc != urlparse(BASE).netloc:
-                raise RuntimeError("Unexpected login form destination; credentials not entered")
-        choices[0].fill(os.environ["KING_USERNAME"])
-        password.fill(os.environ["KING_PASSWORD"])
-        print("Submitting login", flush=True)
-        buttons[0].click()
-        page.get_by_text(CHARACTER, exact=True).first.wait_for(state="visible", timeout=25000)
+            raise RuntimeError("Unexpected authenticated origin")
+        if page.locator('input[type="password"]:visible').count():
+            raise RuntimeError("Login form still visible; session not verified")
+        if state is not None:
+            temporary = state.with_suffix(".tmp")
+            context.storage_state(path=str(temporary))
+            temporary.chmod(0o600)
+            temporary.replace(state)
+            print("Session saved privately on this phone", flush=True)
         print("Character verified: Apex")
         print("Reading character resource bars", flush=True)
         current_energy, max_energy = resource(page, "Energy")
