@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kingsreach - Vision Learning
 // @namespace    xIIApex.vision
-// @version      1.0.0
+// @version      1.1.0
 // @description  Opt-in local training interface diagnostics for Vision.
 // @match        https://kingsreach.jqnorman.com/*
 // @run-at       document-idle
@@ -36,6 +36,21 @@
     GM_setValue(L, log);
     render();
   }
+  function trainingCard(e) {
+    if (location.pathname !== '/training' || !/^(Train|×5|All)$/.test(labelOf(e))) return null;
+    let n = e.parentElement;
+    for (let i=0; n && i<9; i++, n=n.parentElement) {
+      const buttons=[...n.querySelectorAll('button')].filter(visible);
+      const names=buttons.map(labelOf);
+      if (names.filter(v=>v==='All').length!==1 || names.filter(v=>v==='Train').length!==1) continue;
+      const raw=String(n.innerText||'').replace(/\s+/g,' ').trim();
+      const attrs=[...n.querySelectorAll('h1,h2,h3,h4,h5,span,p,strong,div')].filter(x=>x.children.length===0&&visible(x)).map(textOf).filter(Boolean).slice(0,35);
+      if (!/\b(vitality|strength|agility|dexterity|intelligence|wisdom|defen[cs]e|endurance|spirit|luck)\b/i.test(raw) && attrs.length<=3) continue;
+      if(raw.length>900 || excluded.test(raw)) continue;
+      return {text:clean(raw), labels:attrs.filter(x=>!excluded.test(x)).slice(0,30), depth:i+1, tag:n.tagName.toLowerCase()};
+    }
+    return null;
+  }
   function context(e) {
     let n = e;
     for (let i=0; n && i<6; i++,n=n.parentElement) {
@@ -49,10 +64,10 @@
     const controls = [...document.querySelectorAll('button, a, [role=button], [role=link]')]
       .filter(e=>!panel.contains(e)&&visible(e))
       .map(e=>({tag:e.tagName.toLowerCase(), label:labelOf(e), context:context(e),
-        disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',
+        card:trainingCard(e), disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',
         role:clean(e.getAttribute('role')), testId:clean(e.getAttribute('data-testid'))}))
       .filter(e=>allowed.test(e.label+' '+e.context)&&!excluded.test(e.label+' '+e.context))
-      .slice(0,45);
+      .slice(0,100);
     const stats = [...document.querySelectorAll('h1,h2,h3,h4,span,p,dt,dd,label')]
       .filter(e=>!panel.contains(e)&&visible(e)&&e.children.length===0)
       .map(textOf).filter(t=>t&&allowed.test(t)&&!excluded.test(t)&&t.length<100).slice(0,60);
@@ -63,7 +78,7 @@
   }
   const panel=document.createElement('div');
   panel.style.cssText='position:fixed;right:10px;bottom:84px;z-index:2147483647;background:#111b24;color:#f5e3ad;border:1px solid #ae9459;border-radius:12px;padding:10px;max-width:230px;font:13px system-ui;box-shadow:0 4px 20px #0008';
-  const title=document.createElement('strong'); title.textContent='VISION';
+  const title=document.createElement('strong'); title.textContent='VISION · v1.1';
   const toggle=document.createElement('button'), snap=document.createElement('button'), exp=document.createElement('button'), clear=document.createElement('button'), status=document.createElement('div');
   for(const b of [toggle,snap,exp,clear]) b.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   snap.textContent='Capture snapshot';exp.textContent='Export learning log';clear.textContent='Clear log';
@@ -81,7 +96,7 @@
     else if(pending){clearTimeout(pending);pending=null;}
   }
   function exportLog(){
-    const payload={tool:'Vision Learning',version:'1.0.0',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
+    const payload={tool:'Vision Learning',version:'1.1.0',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Learning-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
@@ -94,7 +109,7 @@
     if(!el)return;
     const label=labelOf(el), ctx=context(el);
     if(!allowed.test(label+' '+ctx)||excluded.test(label+' '+ctx))return;
-    add('click',{label,context:ctx,tag:el.tagName.toLowerCase(),role:clean(el.getAttribute('role')),testId:clean(el.getAttribute('data-testid'))});
+    add('click',{label,context:ctx,card:trainingCard(el),tag:el.tagName.toLowerCase(),role:clean(el.getAttribute('role')),testId:clean(el.getAttribute('data-testid'))});
     snapshot('before_action',true);
     clearTimeout(pending);pending=setTimeout(()=>snapshot('after_action',true),1200);
   },true);
