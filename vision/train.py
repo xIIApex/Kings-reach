@@ -1,5 +1,6 @@
 import os, re, sys, time, traceback, getpass
 from pathlib import Path
+from decimal import Decimal
 from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright, expect
 
@@ -128,6 +129,22 @@ def verify_identity(page, timeout=45):
             print("Game reports a login error", flush=True)
         raise RuntimeError("Login not accepted or still pending; check credentials in your normal browser")
     raise RuntimeError("Login form gone but Apex identity not confirmed; no game actions taken")
+
+def displayed_stat(card, stat):
+    # Only accept the known rendered card format: stat, multiplier, base, gear.
+    # An unfamiliar layout must not interrupt training or invent a reading.
+    pattern = re.compile(
+        r"^\s*" + re.escape(stat) +
+        r"\s*[×x]\s*\d+(?:\.\d+)?\s*([\d,]+(?:\.\d+)?)"
+        r"\s*\(\s*[\d,]+(?:\.\d+)?\s+with gear\s*\)", re.I
+    )
+    try:
+        match = pattern.search(" ".join(card.inner_text(timeout=2500).split()))
+        if match:
+            return Decimal(match.group(1).replace(",", ""))
+    except Exception:
+        pass
+    return None
 
 def main():
     if STAT not in ALLOWED:
@@ -272,6 +289,11 @@ def main():
         candidates = candidates.filter(has=page.get_by_role("button", name="Train", exact=True)).filter(has=page.get_by_role("button", name="All", exact=True))
         candidates.first.wait_for(state="visible")
         card = unique_visible(candidates)
+        stat_before = displayed_stat(card, STAT)
+        if stat_before is not None:
+            print(f"{STAT} base before: {stat_before:f}", flush=True)
+        else:
+            print("Base stat reading unavailable; training unaffected", flush=True)
         if starting < 5:
             print("Verified stat card; insufficient energy, no training")
             return
@@ -290,6 +312,15 @@ def main():
             raise RuntimeError("Expected energy decrease not verified; no retry attempted")
         print("Energy after:", remaining)
         print("Energy consumed:", starting - remaining)
+        stat_after = displayed_stat(card, STAT)
+        if stat_after is not None:
+            print(f"{STAT} base after: {stat_after:f}", flush=True)
+            if stat_before is not None and stat_after > stat_before:
+                print(f"{STAT} base gained: {stat_after - stat_before:f}", flush=True)
+            elif stat_before is not None:
+                print("No positive displayed stat change verified; gain unknown", flush=True)
+        else:
+            print("Post-training base stat unavailable; training unaffected", flush=True)
         current, maximum = resource(page, "Morale")
         print(f"Morale after training: {current}/{maximum}; left to regenerate naturally")
         print("Meals purchased before training:", budget["meals"], "| Gold spent:", budget["gold"])
