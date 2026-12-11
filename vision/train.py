@@ -1,17 +1,68 @@
 import os, re, sys
+from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright
 
 BASE = "https://kingsreach.jqnorman.com"
 STAT = os.getenv("VISION_STAT", "Vitality").strip()
 CHARACTER = "Apex"
 DRY = os.getenv("VISION_DRY_RUN", "true").lower() != "false"
-ALLOWED = {"Strength", "Agility", "Dexterity", "Intelligence", "Vitality", "Wisdom", "Defense", "Defence", "Endurance"}
+ALLOWED = {"Strength", "Dexterity", "Intelligence", "Vitality", "Wisdom"}
+MAX_MEAL_PRICE = 100
+MAX_MEALS_PER_RUN = 10
 
 def unique_visible(locator):
     matches = [x for x in locator.all() if x.is_visible()]
     if len(matches) != 1:
         raise RuntimeError("Expected exactly one visible match; found " + str(len(matches)))
     return matches[0]
+
+def resource(page, name):
+    pattern = re.compile(r"^" + name + r":\s*([\d,]+)\s*/\s*([\d,]+)$", re.I)
+    el = unique_visible(page.get_by_role("button", name=pattern))
+    for label in (el.get_attribute("aria-label"), el.inner_text()):
+        m = pattern.fullmatch((label or "").strip())
+        if m:
+            return tuple(int(x.replace(",", "")) for x in m.groups())
+    raise RuntimeError("Resource reading not verified: " + name)
+
+def refill_morale(page, budget):
+    current, maximum = resource(page, "Morale")
+    print("Morale:", current, "/", maximum)
+    if current >= maximum:
+        return
+    link = unique_visible(page.get_by_role("link", name=re.compile(r"^Valinor(?:\s+Wages)?$", re.I)))
+    url = urljoin(BASE, link.get_attribute("href") or "")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != urlparse(BASE).netloc or not parsed.path.startswith("/kingdom/"):
+        raise RuntimeError("Valinor destination not verified")
+    page.goto(url, wait_until="domcontentloaded")
+    page.get_by_text("You live here", exact=True).wait_for(state="visible")
+    pattern = re.compile(r"^Meal\s*·\s*([\d,]+)$", re.I)
+    while True:
+        current, maximum = resource(page, "Morale")
+        if current >= maximum:
+            print("Morale full:", current)
+            return
+        button = unique_visible(page.get_by_role("button", name=pattern))
+        m = pattern.fullmatch(button.inner_text().strip())
+        if not m or not 0 < int(m.group(1).replace(",", "")) <= MAX_MEAL_PRICE:
+            raise RuntimeError("Meal price not verified or above limit")
+        price = int(m.group(1).replace(",", ""))
+        if not button.is_enabled():
+            raise RuntimeError("Meal unavailable")
+        if DRY:
+            print("Dry run: verified meal option, price:", price)
+            return
+        if budget["meals"] >= MAX_MEALS_PER_RUN:
+            raise RuntimeError("Meal limit reached")
+        button.click()
+        budget["meals"] += 1
+        budget["gold"] += price
+        page.wait_for_timeout(1500)
+        after, _ = resource(page, "Morale")
+        if after <= current:
+            raise RuntimeError("Morale increase not verified; no retry")
+        print("Meal:", price, "gold | morale:", current, "->", after)
 
 def main():
     if STAT not in ALLOWED:
@@ -34,6 +85,8 @@ def main():
         unique_visible(page.get_by_role("button", name=re.compile(r"^(log in|login|sign in)$", re.I))).click()
         page.get_by_text(CHARACTER, exact=True).first.wait_for(state="visible", timeout=25000)
         print("Character verified: Apex")
+        budget = {"meals": 0, "gold": 0}
+        refill_morale(page, budget)
         path = os.getenv("VISION_TRAIN_PATH", "/training").strip()
         if path:
             if not path.startswith("/") or path.startswith("//"):
@@ -52,12 +105,11 @@ def main():
         if yard.get_attribute("aria-selected") != "true":
             raise RuntimeError("Valinor yard selection not verified")
         def energy():
-            locator = page.get_by_role("button", name=re.compile(r"^Energy:\s*[\d,]+\s*/\s*[\d,]+$"))
-            label = unique_visible(locator).inner_text()
-            m = re.search(r"Energy:\s*([\d,]+)\s*/", label)
-            if not m:
-                raise RuntimeError("Energy reading not verified")
-            return int(m.group(1).replace(",", ""))
+            return resource(page, "Energy")[0]
+        if not DRY:
+            current, maximum = resource(page, "Morale")
+            if current != maximum:
+                raise RuntimeError("Morale must be full before training")
         starting = energy()
         print("Energy before:", starting)
         if starting < 5:
@@ -65,7 +117,7 @@ def main():
             return
         page.get_by_text(STAT, exact=True).first.wait_for(state="visible")
         heading = unique_visible(page.get_by_text(STAT, exact=True))
-        card = heading.locator("xpath=ancestor::*[.//button[normalize-space(.)='All'] and .//button[normalize-space(.)='Train']][1]")
+        card = heading.locator("xpath=ancestor::article[.//button[normalize-space(.)='All'] and .//button[normalize-space(.)='Train']][1]")
         action = "Train" if starting < 10 else "All"
         button = unique_visible(card.get_by_role("button", name=action, exact=True))
         print("Located training card:", STAT, "| Action:", action)
@@ -82,6 +134,8 @@ def main():
             raise RuntimeError("Expected energy decrease not verified; no retry attempted")
         print("Energy after:", remaining)
         print("Energy consumed:", starting - remaining)
+        refill_morale(page, budget)
+        print("Meals purchased:", budget["meals"], "| Gold spent:", budget["gold"])
         browser.close()
 
 if __name__ == "__main__":
