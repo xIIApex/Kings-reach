@@ -34,7 +34,7 @@ def main():
         unique_visible(page.get_by_role("button", name=re.compile(r"^(log in|login|sign in)$", re.I))).click()
         page.get_by_text(CHARACTER, exact=True).first.wait_for(state="visible", timeout=25000)
         print("Character verified: Apex")
-        path = os.getenv("VISION_TRAIN_PATH", "").strip()
+        path = os.getenv("VISION_TRAIN_PATH", "/training").strip()
         if path:
             if not path.startswith("/") or path.startswith("//"):
                 raise RuntimeError("Training path must be a same-site relative path")
@@ -46,6 +46,23 @@ def main():
                 if any(x.is_visible() for x in menu.all()):
                     unique_visible(menu).click()
             unique_visible(nav).click()
+        yard = unique_visible(page.get_by_role("tab", name="Valinor Training Yard", exact=True))
+        if yard.get_attribute("aria-selected") != "true":
+            yard.click()
+        if yard.get_attribute("aria-selected") != "true":
+            raise RuntimeError("Valinor yard selection not verified")
+        def energy():
+            locator = page.get_by_role("button", name=re.compile(r"^Energy:\s*[\d,]+\s*/\s*[\d,]+$"))
+            label = unique_visible(locator).inner_text()
+            m = re.search(r"Energy:\s*([\d,]+)\s*/", label)
+            if not m:
+                raise RuntimeError("Energy reading not verified")
+            return int(m.group(1).replace(",", ""))
+        starting = energy()
+        print("Energy before:", starting)
+        if starting < 5:
+            print("Not enough energy; skipped")
+            return
         page.get_by_text(STAT, exact=True).first.wait_for(state="visible")
         heading = unique_visible(page.get_by_text(STAT, exact=True))
         card = heading.locator("xpath=ancestor::*[.//button[normalize-space(.)='All'] and .//button[normalize-space(.)='Train']][1]")
@@ -61,9 +78,11 @@ def main():
         button.click()
         page.wait_for_timeout(2000)
         after = card.inner_text()
-        if before == after:
-            raise RuntimeError("Training result not verified; no retry attempted")
-        print("Training card changed after one All click; verify game result")
+        remaining = energy()
+        if remaining >= starting or remaining >= 5:
+            raise RuntimeError("Expected energy decrease not verified; no retry attempted")
+        print("Energy after:", remaining)
+        print("Energy consumed:", starting - remaining)
         browser.close()
 
 if __name__ == "__main__":
