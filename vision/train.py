@@ -1,4 +1,4 @@
-import os, re, sys
+import os, re, sys, time, traceback
 from urllib.parse import urljoin, urlparse
 from playwright.sync_api import sync_playwright, expect
 
@@ -17,15 +17,27 @@ def unique_visible(locator):
     return matches[0]
 
 def resource(page, name):
-    pattern = re.compile(r"^" + name + r":\s*([\d,]+)\s*/\s*([\d,]+)$", re.I)
-    matches = page.get_by_role("button", name=pattern)
-    matches.first.wait_for(state="visible")
-    el = unique_visible(matches)
-    for label in (el.get_attribute("aria-label"), el.inner_text()):
-        m = pattern.fullmatch((label or "").strip())
-        if m:
-            return tuple(int(x.replace(",", "")) for x in m.groups())
-    raise RuntimeError("Resource reading not verified: " + name)
+    # Read actual visible DOM labels; do not depend on the accessibility name.
+    pattern = re.compile(r"^" + re.escape(name) + r":\s*([\d,]+)\s*/\s*([\d,]+)$", re.I)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
+            raise RuntimeError("Unexpected origin during resource check")
+        labels = page.locator('button, [role="button"], [aria-label]').evaluate_all("""els => els.filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map(e => [e.getAttribute('aria-label'), e.innerText || e.textContent || ''])""")
+        matches = set()
+        for pair in labels:
+            for label in pair:
+                m = pattern.fullmatch(" ".join((label or "").split()))
+                if m:
+                    matches.add(tuple(int(x.replace(",", "")) for x in m.groups()))
+        if len(matches) == 1:
+            current, maximum = next(iter(matches))
+            if maximum > 0 and 0 <= current <= maximum:
+                return current, maximum
+        if len(matches) > 1:
+            raise RuntimeError("Conflicting " + name + " resource readings")
+        page.wait_for_timeout(350)
+    raise RuntimeError("Could not read visible " + name + " resource bar")
 
 def refill_morale(page, budget):
     current, maximum = resource(page, "Morale")
@@ -125,8 +137,13 @@ def main():
         buttons[0].click()
         page.get_by_text(CHARACTER, exact=True).first.wait_for(state="visible", timeout=25000)
         print("Character verified: Apex")
+        print("Reading character resource bars", flush=True)
+        current_energy, max_energy = resource(page, "Energy")
+        current_morale, max_morale = resource(page, "Morale")
+        print(f"Energy: {current_energy}/{max_energy} | Morale: {current_morale}/{max_morale}", flush=True)
         budget = {"meals": 0, "gold": 0}
         refill_morale(page, budget)
+        print("Opening training page", flush=True)
         path = os.getenv("VISION_TRAIN_PATH", "/training").strip()
         if path:
             if not path.startswith("/") or path.startswith("//"):
@@ -139,6 +156,7 @@ def main():
                 if any(x.is_visible() for x in menu.all()):
                     unique_visible(menu).click()
             unique_visible(nav).click()
+        print("Locating Valinor training yard", flush=True)
         yard_matches = page.get_by_role("tab", name="Valinor Training Yard", exact=True)
         yard_matches.first.wait_for(state="visible")
         yard = unique_visible(yard_matches)
@@ -153,6 +171,7 @@ def main():
                 raise RuntimeError("Morale must be full before training")
         starting = energy()
         print("Energy before:", starting)
+        print("Locating selected stat card", flush=True)
         candidates = page.locator("article").filter(has_text=re.compile(r"^\s*" + re.escape(STAT) + r"\b"))
         candidates = candidates.filter(has=page.get_by_role("button", name="Train", exact=True)).filter(has=page.get_by_role("button", name="All", exact=True))
         candidates.first.wait_for(state="visible")
@@ -187,5 +206,7 @@ if __name__ == "__main__":
         if isinstance(e, RuntimeError):
             print(str(e), file=sys.stderr)
         else:
-            print("Browser operation failed: " + type(e).__name__, file=sys.stderr)
+            frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith("train.py")]
+            where = " > ".join(f"{f.name}:{f.lineno}" for f in frames)
+            print("Browser operation failed: " + type(e).__name__ + " | Stage: " + where, file=sys.stderr)
         sys.exit(1)
