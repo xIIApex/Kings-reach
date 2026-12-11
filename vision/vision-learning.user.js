@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kingsreach - Vision Learning
 // @namespace    xIIApex.vision
-// @version      1.1.0
+// @version      1.2.0
 // @description  Opt-in local training interface diagnostics for Vision.
 // @match        https://kingsreach.jqnorman.com/*
 // @run-at       document-idle
@@ -13,14 +13,14 @@
 (() => {
   'use strict';
   const K = 'vision_learning_v1', L = 'vision_learning_log_v1';
-  const cap = 180;
+  const cap = 360;
   let enabled = !!GM_getValue(K, false);
   let log = GM_getValue(L, []);
   if (!Array.isArray(log)) log = [];
   const clean = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 240)
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]');
-  const allowed = /\b(train(?:ing)?|vitality|strength|agility|dexterity|intelligence|wisdom|defen[cs]e|endurance|energy|stamina|experience|xp|level|all|max)\b/i;
+  const allowed = /\b(train(?:ing)?|vitality|strength|agility|dexterity|intelligence|wisdom|defen[cs]e|endurance|energy|stamina|experience|xp|level|all|max|morale|meal|tavern|inn|food|rest|refill|eat|drink|wages|ration)\b/i;
   const excluded = /\b(log[ -]?in|sign[ -]?in|register|password|account settings|logout|sign out|token|secret|email|chat|message)\b/i;
   const authPage = () => !!document.querySelector('input[type=password]') || /login|register|auth|account|settings|profile|chat|messages/i.test(location.pathname);
   const textOf = e => clean(e?.innerText || e?.textContent || e?.getAttribute('aria-label') || '');
@@ -55,7 +55,7 @@
     let n = e;
     for (let i=0; n && i<6; i++,n=n.parentElement) {
       const t = textOf(n);
-      if (allowed.test(t) && !excluded.test(t) && t.length<240) return t;
+      if (allowed.test(t) && !excluded.test(t) && t.length<240 && (i>0 || !/^(?:meal|rest|refill|eat|drink|morale)\b/i.test(t))) return t;
     }
     return '';
   }
@@ -64,7 +64,7 @@
     const controls = [...document.querySelectorAll('button, a, [role=button], [role=link]')]
       .filter(e=>!panel.contains(e)&&visible(e))
       .map(e=>({tag:e.tagName.toLowerCase(), label:labelOf(e), context:context(e),
-        card:trainingCard(e), disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',
+        card:trainingCard(e), ariaSelected:clean(e.getAttribute('aria-selected')), disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',
         role:clean(e.getAttribute('role')), testId:clean(e.getAttribute('data-testid'))}))
       .filter(e=>allowed.test(e.label+' '+e.context)&&!excluded.test(e.label+' '+e.context))
       .slice(0,100);
@@ -78,7 +78,7 @@
   }
   const panel=document.createElement('div');
   panel.style.cssText='position:fixed;right:10px;bottom:84px;z-index:2147483647;background:#111b24;color:#f5e3ad;border:1px solid #ae9459;border-radius:12px;padding:10px;max-width:230px;font:13px system-ui;box-shadow:0 4px 20px #0008';
-  const title=document.createElement('strong'); title.textContent='VISION · v1.1';
+  const title=document.createElement('strong'); title.textContent='VISION · v1.2';
   const toggle=document.createElement('button'), snap=document.createElement('button'), exp=document.createElement('button'), clear=document.createElement('button'), status=document.createElement('div');
   for(const b of [toggle,snap,exp,clear]) b.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   snap.textContent='Capture snapshot';exp.textContent='Export learning log';clear.textContent='Clear log';
@@ -96,7 +96,7 @@
     else if(pending){clearTimeout(pending);pending=null;}
   }
   function exportLog(){
-    const payload={tool:'Vision Learning',version:'1.1.0',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
+    const payload={tool:'Vision Learning',version:'1.2.0',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Learning-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
@@ -105,11 +105,11 @@
   clear.onclick=()=>{if(confirm('Clear Vision learning log?')){log=[];last='';GM_setValue(L,log);render();}};
   document.addEventListener('click',e=>{
     if(!enabled||authPage()||panel.contains(e.target))return;
-    const el=e.target.closest?.('button,a,[role=button],[role=link]');
+    const el=e.target.closest?.('button,a,[role=button],[role=link],[role=tab]');
     if(!el)return;
     const label=labelOf(el), ctx=context(el);
     if(!allowed.test(label+' '+ctx)||excluded.test(label+' '+ctx))return;
-    add('click',{label,context:ctx,card:trainingCard(el),tag:el.tagName.toLowerCase(),role:clean(el.getAttribute('role')),testId:clean(el.getAttribute('data-testid'))});
+    add('click',{label,context:ctx,card:trainingCard(el), ariaSelected:clean(el.getAttribute('aria-selected')),tag:el.tagName.toLowerCase(),role:clean(el.getAttribute('role')),testId:clean(el.getAttribute('data-testid'))});
     snapshot('before_action',true);
     clearTimeout(pending);pending=setTimeout(()=>snapshot('after_action',true),1200);
   },true);
