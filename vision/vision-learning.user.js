@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Kingsreach - Vision Learning
 // @namespace    xIIApex.vision
-// @version      1.3.0
-// @description  Opt-in local training interface diagnostics for Vision.
+// @version      1.4.0
+// @description  Local hourly Vitality training, morale restoration and opt-in diagnostics.
 // @match        https://kingsreach.jqnorman.com/*
 // @run-at       document-idle
 // @noframes
@@ -10,8 +10,6 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_deleteValue
-// @grant        GM_xmlhttpRequest
-// @connect      api.github.com
 // ==/UserScript==
 (() => {
   'use strict';
@@ -85,88 +83,200 @@
   const cloudStatus=document.createElement('div');
   cloud.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   cloudStatus.style.cssText='font-size:11px;color:#c6cbd1';
-  const title=document.createElement('strong'); title.textContent='VISION · v1.3';
+  const title=document.createElement('strong'); title.textContent='VISION · v1.4';
   const toggle=document.createElement('button'), snap=document.createElement('button'), exp=document.createElement('button'), clear=document.createElement('button'), status=document.createElement('div');
   for(const b of [toggle,snap,exp,clear]) b.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   snap.textContent='Capture snapshot';exp.textContent='Export learning log';clear.textContent='Clear log';
   status.style.cssText='font-size:11px;color:#c6cbd1';
   panel.append(title,cloud,cloudStatus,toggle,snap,exp,clear,status);document.body.append(panel);
-  const TOKEN_KEY='vision_cloud_token_v1';
-  const ROOT='https://api.github.com/repos/xIIApex/Kings-reach/actions/variables';
-  const NAME='VISION_MODE';
-  let remote=null, busy=false;
-  function request(token, method, suffix='', body){
-    return new Promise((resolve,reject)=>{
-      GM_xmlhttpRequest({
-        method,url:ROOT+suffix,anonymous:true,timeout:12000,
-        headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+token,
-          'Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},
-        data:body===undefined?undefined:JSON.stringify(body),
-        onload:r=>resolve(r),onerror:()=>reject(new Error('GitHub connection failed')),
-        ontimeout:()=>reject(new Error('GitHub request timed out'))
-      });
-    });
-  }
-  async function getMode(token, create=false){
-    let r=await request(token,'GET','/'+NAME);
-    if(r.status===404&&create){
-      const made=await request(token,'POST','',{name:NAME,value:'OFF'});
-      if(made.status!==201&&made.status!==409&&made.status!==422)throw new Error('Pairing failed: HTTP '+made.status);
-      r=await request(token,'GET','/'+NAME);
-    }
-    if(r.status!==200)throw new Error('GitHub HTTP '+r.status);
-    const value=JSON.parse(r.responseText).value;
-    if(value!=='ON'&&value!=='OFF')throw new Error('Unexpected cloud setting');
-    return value;
-  }
-  function cloudRender(message=''){
-    const paired=!!GM_getValue(TOKEN_KEY,'');
-    cloud.disabled=busy;
-    cloud.textContent=busy?'Checking cloud…':!paired?'Pair cloud control':remote===null?'Auto Train: UNKNOWN':'Auto Train: '+remote;
-    cloud.style.background=remote==='ON'?'#245b43':remote==='OFF'?'#59363a':'#263645';
-    cloudStatus.textContent=message||(remote===null?'Cloud status not verified':'GitHub confirmed · applies to future runs');
-  }
-  async function refreshCloud(){
-    const token=GM_getValue(TOKEN_KEY,'');
-    if(!token){remote=null;cloudRender();return;}
-    if(busy)return;
-    busy=true;cloudRender();
-    let message='';
-    try{remote=await getMode(token);}catch(e){remote=null;message=e.message;}
-    finally{busy=false;cloudRender(message);}
-  }
-  async function pairCloud(){
-    if(busy)return;
-    const token=(prompt('Paste a fine-grained GitHub token scoped only to Kings-reach, with Variables read/write. Do not paste your game password.')||'').trim();
-    if(!token)return;
-    busy=true;cloudRender();
-    let message='';
-    try{remote=await getMode(token,true);GM_setValue(TOKEN_KEY,token);message='Cloud paired; GitHub status verified';}
-    catch(e){remote=null;message=e.message;}
-    finally{busy=false;cloudRender(message);}
-  }
-  cloud.onclick=async()=>{
-    if(busy)return;
-    const token=GM_getValue(TOKEN_KEY,'');
-    if(!token){await pairCloud();return;}
-    busy=true;cloudRender();
-    let message='';
-    try{
-      const current=await getMode(token);
-      const next=current==='ON'?'OFF':'ON';
-      if(next==='ON'&&!confirm('Enable hourly live training? First confirm the manual GitHub dry run succeeded. This permits bounded meal purchases and training.')){remote=current;return;}
-      const r=await request(token,'PATCH','/'+NAME,{name:NAME,value:next});
-      if(r.status!==204)throw new Error('Update failed: HTTP '+r.status);
-      remote=await getMode(token);
-      if(remote!==next)throw new Error('Cloud update not verified');
-      message='GitHub confirmed '+remote+' · future runs only';
-    }catch(e){remote=null;message=e.message;}
-    finally{busy=false;cloudRender(message);}
+  // Local automation is independent of Learning and uses only visible game controls.
+  const AK='vision_local_auto_v1', SK='vision_local_run_v1', HK='vision_local_history_v1';
+  const HOUR=3600000, STAT='Vitality', MAX_PRICE=100, MAX_MEALS=10;
+  const nap=ms=>new Promise(r=>setTimeout(r,ms));
+  const isOn=()=>GM_getValue(AK,false)===true;
+  const getRun=()=>GM_getValue(SK,null);
+  const putRun=r=>GM_setValue(SK,r);
+  const isEnabled=e=>e&&!e.disabled&&e.getAttribute('aria-disabled')!=='true';
+  const all=(selector,root=document)=>[...root.querySelectorAll(selector)].filter(e=>!panel.contains(e)&&visible(e));
+  const exact=(selector,name,root=document)=>all(selector,root).filter(e=>labelOf(e)===name);
+  const only=(xs,description)=>{
+    if(xs.length!==1)throw Error(description+' not uniquely identified ('+xs.length+')');
+    return xs[0];
   };
-  GM_registerMenuCommand('Vision: refresh cloud status',refreshCloud);
-  GM_registerMenuCommand('Vision: pair/replace cloud token',pairCloud);
-  GM_registerMenuCommand('Vision: forget local cloud token',()=>{GM_deleteValue(TOKEN_KEY);remote=null;cloudRender('Local token removed; cloud state unchanged');});
-  cloudRender();refreshCloud();
+  const report=(message)=>{
+    let h=GM_getValue(HK,[]); if(!Array.isArray(h))h=[];
+    h.push({at:new Date().toISOString(),message:clean(message),path:safePath()});
+    GM_setValue(HK,h.slice(-150)); cloudStatus.textContent=message;
+  };
+  const guard=()=>{
+    if(!isOn())throw Error('Auto Train switched OFF');
+    if(document.visibilityState!=='visible')throw Error('Game not in foreground');
+    if(authPage())throw Error('Login or private page detected');
+    const apex=all('h1,h2,h3,h4,span,strong,a,div').filter(e=>e.children.length===0&&textOf(e)==='Apex');
+    if(!apex.length)throw Error('Cannot verify Apex character');
+  };
+  function resource(name){
+    const rx=new RegExp('^'+name+':\\s*([\\d,]+)\\s*/\\s*([\\d,]+)$','i');
+    const matches=all('button,[role=button]').map(e=>{
+      for(const t of [e.getAttribute('aria-label'),labelOf(e)]){
+        const m=rx.exec(String(t||'').trim());
+        if(m)return {now:Number(m[1].replace(/,/g,'')),max:Number(m[2].replace(/,/g,''))};
+      }return null;
+    }).filter(Boolean);
+    return only(matches,name+' resource');
+  }
+  function value(name){return resource(name).now;}
+  async function waitFor(fn,timeout=10000){
+    const end=Date.now()+timeout;
+    let error;
+    while(Date.now()<end){
+      if(!isOn())throw Error('Auto Train switched OFF');
+      try{const result=fn();if(result)return result;}catch(e){error=e;}
+      await nap(250);
+    }
+    throw Error(error?.message||'Expected page change not observed');
+  }
+  function safeLink(link){
+    const u=new URL(link.getAttribute('href')||'',location.origin);
+    if(u.origin!==location.origin)throw Error('Unexpected navigation destination');
+    return u.pathname;
+  }
+  function openKingdom(r){
+    guard();
+    const links=all('a').filter(e=>/^Valinor(?:\s+Wages)?$/.test(labelOf(e)));
+    const link=only(links,'Valinor navigation');
+    const path=safeLink(link);
+    if(!path.startsWith('/kingdom/'))throw Error('Unexpected Valinor route');
+    if(r.nav>=12)throw Error('Navigation limit reached');
+    r.nav++;putRun(r);location.assign(path);
+  }
+  function openTraining(r){
+    guard();
+    if(r.nav>=12)throw Error('Navigation limit reached');
+    r.nav++;putRun(r);location.assign('/training');
+  }
+  function kingdomConfirmed(){
+    const t=String(document.body.innerText||'');
+    return location.pathname.startsWith('/kingdom/')&&/\bValinor\b/.test(t)&&/\bYou live here\b/i.test(t);
+  }
+  function selectedYard(){
+    const tab=only(exact('button,[role=tab]','Valinor Training Yard'),'Valinor training tab');
+    const selected=tab.getAttribute('aria-selected');
+    if(selected==='true')return true;
+    if(selected==='false')return false;
+    return /Your kingdom.s own drill yard/i.test(String(document.body.innerText||''));
+  }
+  function statCard(){
+    const cards=all('article').filter(e=>new RegExp('^\\s*'+STAT+'\\b','i').test(String(e.innerText||''))&&exact('button','Train',e).length===1&&exact('button','All',e).length===1);
+    return only(cards,STAT+' training card');
+  }
+  // An interrupted or ambiguous purchase/train never gets retried automatically.
+  async function action(r,button,kind,before,expected){
+    guard();
+    if(!isEnabled(button))throw Error(kind+' button unavailable');
+    r.pending={kind,before,expected,at:Date.now()};putRun(r);
+    button.click();
+    const observed=await waitFor(()=>{
+      const n=value(kind==='meal'?'Morale':'Energy');
+      return n===expected?{n}:null;
+    },12000);
+    r.pending=null;putRun(r);
+    return observed.n;
+  }
+  function finish(r,reason){
+    r.phase='idle';r.pending=null;r.next=Date.now()+HOUR;putRun(r);
+    report(reason+' | Energy used '+r.energy+' | Meals '+r.meals+' | Gold '+r.gold);
+  }
+  function stop(reason){
+    GM_setValue(AK,false);
+    const r=getRun();if(r){r.phase='stopped';putRun(r);}
+    report('Stopped: '+reason);renderLocal();
+  }
+  let running=false;
+  async function step(){
+    if(running||!isOn()||document.visibilityState!=='visible')return;
+    // Web Locks serializes all tabs; only one active game tab is supported.
+    if(!navigator.locks){stop('Browser does not support safe tab locking');return;}
+    running=true;
+    try{
+      await navigator.locks.request('vision-apex-local',{ifAvailable:true},async lock=>{
+        if(!lock||!isOn())return;
+        let r=getRun();
+        if(r?.pending)throw Error('Previous action interrupted; inspect resources before restarting');
+        if(r?.phase==='idle'&&Date.now()<r.next)return;
+        if(!r||r.phase==='idle'||r.phase==='stopped'){
+          r={phase:'work',started:Date.now(),next:0,nav:0,meals:0,gold:0,energy:0,batches:0,pending:null};
+          putRun(r);
+        }
+        if(Date.now()-r.started>10*60000)throw Error('Run exceeded ten minutes');
+        await waitFor(()=>{guard();resource('Energy');resource('Morale');return true;});
+        const energy=resource('Energy'), morale=resource('Morale');
+        if(morale.now<morale.max){
+          if(!kingdomConfirmed()){openKingdom(r);return;}
+          const meals=all('button').filter(e=>/^Meal\s*·\s*[\d,]+$/i.test(labelOf(e)));
+          const meal=only(meals,'Valinor meal');
+          let contextText='';let el=meal.parentElement;
+          for(let i=0;el&&i<6;i++,el=el.parentElement){
+            const t=String(el.innerText||'');
+            if(/\bTavern\b/i.test(t)&&t.length<1200){contextText=t;break;}
+          }
+          if(!contextText)throw Error('Tavern meal context not verified');
+          const price=Number(labelOf(meal).match(/[\d,]+$/)[0].replace(/,/g,''));
+          if(price<1||price>MAX_PRICE||r.meals>=MAX_MEALS)throw Error('Meal budget limit reached');
+          const expected=Math.min(morale.now+50,morale.max);
+          r.meals++;r.gold+=price;putRun(r);
+          await action(r,meal,'meal',morale.now,expected);
+          report('Morale '+morale.now+' → '+expected+' | '+price+' gold');return;
+        }
+        if(energy.now<5){
+          finish(r,r.energy?'Training complete; morale full':'No trainable energy; morale full');return;
+        }
+        if(location.pathname!=='/training'){openTraining(r);return;}
+        if(!selectedYard()){
+          guard();const tab=only(exact('button,[role=tab]','Valinor Training Yard'),'Valinor tab');
+          if(!isEnabled(tab))throw Error('Valinor yard unavailable');
+          tab.click();await waitFor(selectedYard);return;
+        }
+        if(r.batches>=25)throw Error('Training batch limit reached');
+        const card=statCard();
+        const sessions=Math.min(5,Math.floor(energy.now/5),Math.floor(morale.now/10));
+        if(sessions<1)throw Error('Insufficient morale capacity');
+        const count= sessions===5 ? 5 : (sessions===Math.floor(energy.now/5)?sessions:1);
+        const label=count===5?'×5':count===1?'Train':'All';
+        const button=only(exact('button',label,card),STAT+' '+label);
+        if(!isEnabled(button))throw Error('Expected training button disabled');
+        const expected=energy.now-count*5;
+        r.batches++;r.energy+=count*5;putRun(r);
+        await action(r,button,'train',energy.now,expected);
+        await waitFor(()=>value('Morale')===morale.now-count*10);
+        report(STAT+' | '+count+' sessions | Energy '+energy.now+' → '+expected);
+      });
+    }catch(e){if(isOn())stop(e.message||'Unknown error');}
+    finally{running=false;renderLocal();}
+  }
+  function renderLocal(){
+    const r=getRun();
+    cloud.textContent='Auto Train: '+(isOn()?'ON':'OFF');
+    cloud.style.background=isOn()?'#245b43':'#59363a';
+    const history=GM_getValue(HK,[]);
+    const msg=history.length?history[history.length-1].message:'Local · Vitality · every 60 min';
+    cloudStatus.textContent=isOn()&&r?.phase==='idle'?'Next: '+new Date(r.next).toLocaleTimeString()+' | '+msg:msg;
+  }
+  cloud.onclick=()=>{
+    if(isOn()){GM_setValue(AK,false);report('Auto Train OFF');renderLocal();return;}
+    if(running)return;
+    if(!confirm('Enable local Vitality training and Valinor meals? Keep cloud automation OFF and only one Kingsreach tab open. Up to 10 meals at 100 gold each per run.'))return;
+    putRun(null);GM_setValue(AK,true);report('Local Auto Train ON');renderLocal();step();
+  };
+  GM_registerMenuCommand('Vision: export local run history',()=>{
+    const payload={tool:'Vision Local',version:'1.4.0',run:getRun(),history:GM_getValue(HK,[])};
+    const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+    const a=document.createElement('a');a.href=u;a.download='Vision-Local-'+Date.now()+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
+  });
+  renderLocal();
+  setInterval(step,2000);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')step();});
+  setTimeout(step,1500);
   function render(){
     toggle.textContent='Learning: '+(enabled?'ON':'OFF');
     toggle.style.background=enabled?'#245b43':'#59363a';
@@ -179,7 +289,7 @@
     else if(pending){clearTimeout(pending);pending=null;}
   }
   function exportLog(){
-    const payload={tool:'Vision Learning',version:'1.3.0',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
+    const payload={tool:'Vision Learning',version:'1.4.0',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Learning-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
