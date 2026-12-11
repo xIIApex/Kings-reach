@@ -24,7 +24,7 @@ def resource(page, name):
     while time.monotonic() < deadline:
         if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
             raise RuntimeError("Unexpected origin during resource check")
-        labels = page.locator('button, [role="button"], [aria-label], [title], [role="progressbar"]').evaluate_all("""els => els.filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map(e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.innerText || e.textContent || ''])""")
+        labels = page.locator('button, [role="button"], [aria-label], [title], [role="progressbar"]').evaluate_all("""els => els.filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map(e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.innerText || '', e.textContent || ''])""")
         matches = set()
         for pair in labels:
             for label in pair:
@@ -34,6 +34,13 @@ def resource(page, name):
         if not matches:
             body_text = " ".join(page.locator("body").inner_text().split())
             fallback = re.compile(r"\b" + re.escape(name) + r"\s*:?\s*([\d,]+)\s*/\s*([\d,]+)\b", re.I)
+            matches.update(tuple(int(x.replace(",", "")) for x in m.groups()) for m in fallback.finditer(body_text))
+        if not matches and name == "Energy" and page.url.rstrip("/") == BASE + "/training":
+            # Responsive layout can hide the number in the desktop header.
+            # Only use a complete, unambiguous rendered resource label.
+            page.set_viewport_size({"width": 760, "height": 950})
+            page.wait_for_timeout(250)
+            body_text = " ".join(page.locator("body").inner_text().split())
             matches.update(tuple(int(x.replace(",", "")) for x in m.groups()) for m in fallback.finditer(body_text))
         if len(matches) == 1:
             current, maximum = next(iter(matches))
@@ -47,6 +54,16 @@ def resource(page, name):
     fragments = re.findall(r"\b(?:Energy|Morale|Vigor|Health|Mana)\s*:?\s*[\d,]+(?:\s*/\s*[\d,]+)?", body_text, re.I)
     print("Visible resource fragments:", ", ".join(dict.fromkeys(fragments)) or "none", flush=True)
     print("Resource labels detected in rendered controls:", len(labels), flush=True)
+    # Diagnostic only: numeric energy text, never raw HTML or full page text.
+    nearby = []
+    for pair in labels:
+        for label in pair:
+            normalized = " ".join((label or "").split())
+            for match in re.finditer(r"(?i)\b(?:energy|stamina)\b[\s:·()/+\-0-9,]{0,40}", normalized):
+                fragment = match.group(0).strip()
+                if fragment not in nearby:
+                    nearby.append(fragment)
+    print("Energy label fragments:", " | ".join(nearby[:15]) or "none", flush=True)
     raise RuntimeError("Could not read visible " + name + " resource bar")
 
 def refill_morale(page, budget):
@@ -138,6 +155,10 @@ def main():
         print("Opening Kingsreach", flush=True)
         page.goto(BASE, wait_until="domcontentloaded")
         page.wait_for_timeout(1500)
+        if state is not None and state.is_file():
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not identity_visible(page) and not page.locator('input[type="password"]:visible').count():
+                page.wait_for_timeout(400)
         already_signed_in = identity_visible(page)
         if already_signed_in:
             print("Existing session recognised", flush=True)
@@ -205,9 +226,8 @@ def main():
             print("Session saved privately on this phone", flush=True)
         print("Character verified: Apex")
         print("Reading character resource bars", flush=True)
-        current_energy, max_energy = resource(page, "Energy")
         current_morale, max_morale = resource(page, "Morale")
-        print(f"Energy: {current_energy}/{max_energy} | Morale: {current_morale}/{max_morale}", flush=True)
+        print(f"Morale: {current_morale}/{max_morale}", flush=True)
         budget = {"meals": 0, "gold": 0}
         refill_morale(page, budget)
         print("Opening training page", flush=True)
@@ -236,6 +256,7 @@ def main():
             current, maximum = resource(page, "Morale")
             if current != maximum:
                 raise RuntimeError("Morale must be full before training")
+        print("Reading energy on training page", flush=True)
         starting = energy()
         print("Energy before:", starting)
         print("Locating selected stat card", flush=True)
