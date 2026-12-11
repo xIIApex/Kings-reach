@@ -229,33 +229,41 @@ def main():
         current_morale, max_morale = resource(page, "Morale")
         print(f"Morale: {current_morale}/{max_morale}", flush=True)
         budget = {"meals": 0, "gold": 0}
-        refill_morale(page, budget)
-        print("Opening training page", flush=True)
-        path = os.getenv("VISION_TRAIN_PATH", "/training").strip()
-        if path:
-            if not path.startswith("/") or path.startswith("//"):
-                raise RuntimeError("Training path must be a same-site relative path")
-            page.goto(BASE + path, wait_until="domcontentloaded")
-        else:
-            nav = page.get_by_role("link", name=re.compile(r"^(training|train|gym|training grounds)$", re.I))
-            if not any(x.is_visible() for x in nav.all()):
-                menu = page.get_by_role("button", name=re.compile(r"menu|navigation", re.I))
-                if any(x.is_visible() for x in menu.all()):
-                    unique_visible(menu).click()
-            unique_visible(nav).click()
-        print("Locating Valinor training yard", flush=True)
-        yard_matches = page.get_by_role("tab", name="Valinor Training Yard", exact=True)
-        yard_matches.first.wait_for(state="visible")
-        yard = unique_visible(yard_matches)
-        if yard.get_attribute("aria-selected") != "true":
-            yard.click()
-        expect(yard).to_have_attribute("aria-selected", "true")
+        def open_training():
+            print("Opening training page", flush=True)
+            path = os.getenv("VISION_TRAIN_PATH", "/training").strip()
+            if path:
+                if not path.startswith("/") or path.startswith("//"):
+                    raise RuntimeError("Training path must be a same-site relative path")
+                page.goto(BASE + path, wait_until="domcontentloaded")
+            else:
+                nav = page.get_by_role("link", name=re.compile(r"^(training|train|gym|training grounds)$", re.I))
+                if not any(x.is_visible() for x in nav.all()):
+                    menu = page.get_by_role("button", name=re.compile(r"menu|navigation", re.I))
+                    if any(x.is_visible() for x in menu.all()):
+                        unique_visible(menu).click()
+                unique_visible(nav).click()
+            print("Locating Valinor training yard", flush=True)
+            yard_matches = page.get_by_role("tab", name="Valinor Training Yard", exact=True)
+            yard_matches.first.wait_for(state="visible")
+            yard = unique_visible(yard_matches)
+            if yard.get_attribute("aria-selected") != "true":
+                yard.click()
+            expect(yard).to_have_attribute("aria-selected", "true")
         def energy():
             return resource(page, "Energy")[0]
-        if not DRY:
+        open_training()
+        if energy() >= 5:
             current, maximum = resource(page, "Morale")
-            if current != maximum:
-                raise RuntimeError("Morale must be full before training")
+            if current < maximum:
+                refill_morale(page, budget)
+                open_training()
+            if not DRY:
+                current, maximum = resource(page, "Morale")
+                if current != maximum:
+                    raise RuntimeError("Morale must be full before training")
+        else:
+            print("Insufficient energy; no meals purchased")
         print("Reading energy on training page", flush=True)
         starting = energy()
         print("Energy before:", starting)
@@ -282,8 +290,9 @@ def main():
             raise RuntimeError("Expected energy decrease not verified; no retry attempted")
         print("Energy after:", remaining)
         print("Energy consumed:", starting - remaining)
-        refill_morale(page, budget)
-        print("Meals purchased:", budget["meals"], "| Gold spent:", budget["gold"])
+        current, maximum = resource(page, "Morale")
+        print(f"Morale after training: {current}/{maximum}; left to regenerate naturally")
+        print("Meals purchased before training:", budget["meals"], "| Gold spent:", budget["gold"])
         browser.close()
 
 if __name__ == "__main__":
