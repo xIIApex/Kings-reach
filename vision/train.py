@@ -46,6 +46,7 @@ def resource(page, name):
     # Print only numeric resource fragments, never page contents or credentials.
     fragments = re.findall(r"\b(?:Energy|Morale|Vigor|Health|Mana)\s*:?\s*[\d,]+(?:\s*/\s*[\d,]+)?", body_text, re.I)
     print("Visible resource fragments:", ", ".join(dict.fromkeys(fragments)) or "none", flush=True)
+    print("Resource labels detected in rendered controls:", len(labels), flush=True)
     raise RuntimeError("Could not read visible " + name + " resource bar")
 
 def refill_morale(page, budget):
@@ -87,6 +88,30 @@ def refill_morale(page, budget):
             raise RuntimeError("Morale increase not verified; no retry")
         print("Meal:", price, "gold | morale:", current, "->", after)
 
+def identity_visible(page):
+    if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
+        return False
+    if page.locator('input[type="password"]:visible').count():
+        return False
+    candidates = page.get_by_text(re.compile(r"^" + re.escape(CHARACTER) + r"$", re.I))
+    return any(e.is_visible() for e in candidates.all())
+
+def verify_identity(page, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if identity_visible(page):
+            return
+        page.wait_for_timeout(400)
+    login_visible = bool(page.locator('input[type="password"]:visible').count())
+    print("Login form still visible:", login_visible, flush=True)
+    print("On expected game origin:", urlparse(page.url).netloc == urlparse(BASE).netloc, flush=True)
+    if login_visible:
+        body = page.locator("body").inner_text()
+        if re.search(r"invalid credentials|incorrect password|invalid username|invalid password|incorrect username|login failed", body, re.I):
+            print("Game reports a login error", flush=True)
+        raise RuntimeError("Login not accepted or still pending; check credentials in your normal browser")
+    raise RuntimeError("Login form gone but Apex identity not confirmed; no game actions taken")
+
 def main():
     if STAT not in ALLOWED:
         raise RuntimeError("Unrecognised training stat")
@@ -102,7 +127,7 @@ def main():
             os.umask(0o077)
             state.parent.mkdir(mode=0o700, exist_ok=True)
             state.parent.chmod(0o700)
-        context_options = {"viewport": {"width": 412, "height": 915}, "is_mobile": True, "has_touch": True} if local else {}
+        context_options = {"viewport": {"width": 1280, "height": 800}} if local else {}
         if state is not None and state.is_file():
             state.chmod(0o600)
             context_options["storage_state"] = str(state)
@@ -113,12 +138,7 @@ def main():
         print("Opening Kingsreach", flush=True)
         page.goto(BASE, wait_until="domcontentloaded")
         page.wait_for_timeout(1500)
-        identity = page.get_by_text(CHARACTER, exact=True)
-        try:
-            identity.first.wait_for(state="visible", timeout=5000)
-        except Exception:
-            pass
-        already_signed_in = any(e.is_visible() for e in identity.all()) and page.locator('input[type="password"]:visible').count() == 0
+        already_signed_in = identity_visible(page)
         if already_signed_in:
             print("Existing session recognised", flush=True)
         else:
@@ -173,11 +193,10 @@ def main():
             del secret
             print("Submitting login", flush=True)
             buttons[0].click()
-            page.get_by_text(CHARACTER, exact=True).first.wait_for(state="visible", timeout=25000)
+            verify_identity(page)
         if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
             raise RuntimeError("Unexpected authenticated origin")
-        if page.locator('input[type="password"]:visible').count():
-            raise RuntimeError("Login form still visible; session not verified")
+        verify_identity(page, timeout=10)
         if state is not None:
             temporary = state.with_suffix(".tmp")
             context.storage_state(path=str(temporary))
