@@ -70,9 +70,13 @@ def main():
     if STAT not in ALLOWED:
         raise RuntimeError("Unrecognised training stat")
     if not os.getenv("KING_USERNAME") or not os.getenv("KING_PASSWORD"):
-        raise RuntimeError("Configure KING_USERNAME and KING_PASSWORD repository secrets")
+        raise RuntimeError("KING_USERNAME and KING_PASSWORD must be supplied securely")
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        executable = os.getenv("VISION_CHROMIUM_PATH")
+        options = {"headless": True}
+        if executable:
+            options.update(executable_path=executable, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        browser = p.chromium.launch(**options)
         page = browser.new_page()
         page.set_default_timeout(15000)
         page.goto(BASE, wait_until="domcontentloaded")
@@ -101,7 +105,9 @@ def main():
                 if any(x.is_visible() for x in menu.all()):
                     unique_visible(menu).click()
             unique_visible(nav).click()
-        yard = unique_visible(page.get_by_role("tab", name="Valinor Training Yard", exact=True))
+        yard_matches = page.get_by_role("tab", name="Valinor Training Yard", exact=True)
+        yard_matches.first.wait_for(state="visible")
+        yard = unique_visible(yard_matches)
         if yard.get_attribute("aria-selected") != "true":
             yard.click()
         expect(yard).to_have_attribute("aria-selected", "true")
