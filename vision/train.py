@@ -79,16 +79,50 @@ def main():
         browser = p.chromium.launch(**options)
         page = browser.new_page()
         page.set_default_timeout(15000)
+        print("Opening Kingsreach", flush=True)
         page.goto(BASE, wait_until="domcontentloaded")
         page.wait_for_timeout(1500)
-        if page.locator('input[type="password"]').count() == 0:
-            links = page.get_by_role("link", name=re.compile(r"^(log in|login|sign in)$", re.I))
+        passwords = page.locator('input[type="password"]:visible')
+        if passwords.count() == 0:
+            links = page.get_by_role("link", name=re.compile(r"^(log\s*in|sign\s*in)$", re.I))
             if links.count():
                 unique_visible(links).click()
-        page.locator('input[type="password"]').first.wait_for(state="visible")
-        unique_visible(page.locator('input[type="email"], input[name="email"], input[name="username"], input[autocomplete="username"], input[name="login"]')).fill(os.environ["KING_USERNAME"])
-        unique_visible(page.locator('input[type="password"]')).fill(os.environ["KING_PASSWORD"])
-        unique_visible(page.get_by_role("button", name=re.compile(r"^(log in|login|sign in)$", re.I))).click()
+        passwords.first.wait_for(state="visible")
+        if urlparse(page.url).scheme != "https" or urlparse(page.url).netloc != urlparse(BASE).netloc:
+            raise RuntimeError("Unexpected login origin; credentials not entered")
+        password = unique_visible(passwords)
+        forms = password.locator("xpath=ancestor::form[1]")
+        scope = forms.first if forms.count() else page
+        print("Password field identified", flush=True)
+        fields = scope.locator('input:visible:not([disabled]):not([readonly])')
+        candidates = []
+        preferred = []
+        for field in fields.all():
+            kind = (field.get_attribute("type") or "text").lower()
+            if kind not in ("text", "email", "tel"):
+                continue
+            hints = " ".join(field.get_attribute(a) or "" for a in ("name", "id", "autocomplete", "placeholder", "aria-label"))
+            candidates.append(field)
+            if re.search(r"user|email|login|account|character", hints, re.I):
+                preferred.append(field)
+        choices = preferred or candidates
+        print("Login field candidates:", len(choices), flush=True)
+        if len(choices) != 1:
+            raise RuntimeError("Could not uniquely identify the login field; no credentials entered")
+        submits = [b for b in scope.locator('button[type="submit"], input[type="submit"], button:not([type])').all() if b.is_visible() and b.is_enabled()] if forms.count() else []
+        named = [b for b in scope.get_by_role("button", name=re.compile(r"^(log\s*in|sign\s*in|enter kingsreach|enter game|continue)$", re.I)).all() if b.is_visible() and b.is_enabled()]
+        buttons = named or submits
+        print("Login submit candidates:", len(buttons), flush=True)
+        if len(buttons) != 1:
+            raise RuntimeError("Could not uniquely identify the login button; no credentials entered")
+        if forms.count():
+            action = urljoin(page.url, scope.get_attribute("action") or page.url)
+            if urlparse(action).scheme != "https" or urlparse(action).netloc != urlparse(BASE).netloc:
+                raise RuntimeError("Unexpected login form destination; credentials not entered")
+        choices[0].fill(os.environ["KING_USERNAME"])
+        password.fill(os.environ["KING_PASSWORD"])
+        print("Submitting login", flush=True)
+        buttons[0].click()
         page.get_by_text(CHARACTER, exact=True).first.wait_for(state="visible", timeout=25000)
         print("Character verified: Apex")
         budget = {"meals": 0, "gold": 0}
