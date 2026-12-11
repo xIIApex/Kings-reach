@@ -1,6 +1,6 @@
 import os, re, sys
 from urllib.parse import urljoin, urlparse
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 BASE = "https://kingsreach.jqnorman.com"
 STAT = os.getenv("VISION_STAT", "Vitality").strip()
@@ -18,7 +18,9 @@ def unique_visible(locator):
 
 def resource(page, name):
     pattern = re.compile(r"^" + name + r":\s*([\d,]+)\s*/\s*([\d,]+)$", re.I)
-    el = unique_visible(page.get_by_role("button", name=pattern))
+    matches = page.get_by_role("button", name=pattern)
+    matches.first.wait_for(state="visible")
+    el = unique_visible(matches)
     for label in (el.get_attribute("aria-label"), el.inner_text()):
         m = pattern.fullmatch((label or "").strip())
         if m:
@@ -102,8 +104,7 @@ def main():
         yard = unique_visible(page.get_by_role("tab", name="Valinor Training Yard", exact=True))
         if yard.get_attribute("aria-selected") != "true":
             yard.click()
-        if yard.get_attribute("aria-selected") != "true":
-            raise RuntimeError("Valinor yard selection not verified")
+        expect(yard).to_have_attribute("aria-selected", "true")
         def energy():
             return resource(page, "Energy")[0]
         if not DRY:
@@ -112,25 +113,25 @@ def main():
                 raise RuntimeError("Morale must be full before training")
         starting = energy()
         print("Energy before:", starting)
+        candidates = page.locator("article").filter(has_text=re.compile(r"^\s*" + re.escape(STAT) + r"\b"))
+        candidates = candidates.filter(has=page.get_by_role("button", name="Train", exact=True)).filter(has=page.get_by_role("button", name="All", exact=True))
+        candidates.first.wait_for(state="visible")
+        card = unique_visible(candidates)
         if starting < 5:
-            print("Not enough energy; skipped")
+            print("Verified stat card; insufficient energy, no training")
             return
-        page.get_by_text(STAT, exact=True).first.wait_for(state="visible")
-        heading = unique_visible(page.get_by_text(STAT, exact=True))
-        card = heading.locator("xpath=ancestor::article[.//button[normalize-space(.)='All'] and .//button[normalize-space(.)='Train']][1]")
         action = "Train" if starting < 10 else "All"
         button = unique_visible(card.get_by_role("button", name=action, exact=True))
         print("Located training card:", STAT, "| Action:", action)
-        if not button.is_enabled():
-            print("Training unavailable; no action taken")
-            return
         if DRY:
-            print("Dry run: verified training button; no energy spent")
+            print("Dry run: verified training button; enabled:", button.is_enabled())
             return
+        if not button.is_enabled():
+            raise RuntimeError("Expected training action is unavailable")
         button.click()
         page.wait_for_timeout(2000)
         remaining = energy()
-        if remaining >= starting or remaining >= 5 or (action == "Train" and starting - remaining != 5):
+        if remaining >= starting or remaining >= 5 or starting - remaining != (starting // 5) * 5:
             raise RuntimeError("Expected energy decrease not verified; no retry attempted")
         print("Energy after:", remaining)
         print("Energy consumed:", starting - remaining)
