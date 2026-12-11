@@ -66,9 +66,9 @@ def main():
         page.get_by_text(STAT, exact=True).first.wait_for(state="visible")
         heading = unique_visible(page.get_by_text(STAT, exact=True))
         card = heading.locator("xpath=ancestor::*[.//button[normalize-space(.)='All'] and .//button[normalize-space(.)='Train']][1]")
-        button = unique_visible(card.get_by_role("button", name="All", exact=True))
-        before = card.inner_text()
-        print("Located training card:", STAT)
+        action = "Train" if starting < 10 else "All"
+        button = unique_visible(card.get_by_role("button", name=action, exact=True))
+        print("Located training card:", STAT, "| Action:", action)
         if not button.is_enabled():
             print("Training unavailable; no action taken")
             return
@@ -77,9 +77,8 @@ def main():
             return
         button.click()
         page.wait_for_timeout(2000)
-        after = card.inner_text()
         remaining = energy()
-        if remaining >= starting or remaining >= 5:
+        if remaining >= starting or remaining >= 5 or (action == "Train" and starting - remaining != 5):
             raise RuntimeError("Expected energy decrease not verified; no retry attempted")
         print("Energy after:", remaining)
         print("Energy consumed:", starting - remaining)
