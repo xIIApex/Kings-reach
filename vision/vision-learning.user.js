@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kingsreach - Vision Learning
 // @namespace    xIIApex.vision
-// @version      1.5.0
+// @version      1.5.1
 // @description  Local training and opt-in gathering/combat diagnostics.
 // @match        https://kingsreach.jqnorman.com/*
 // @run-at       document-idle
@@ -14,7 +14,7 @@
 (() => {
   'use strict';
   const K = 'vision_learning_v1', L = 'vision_learning_log_v1';
-  const cap = 500;
+  const cap = 600;
   let enabled = !!GM_getValue(K, false);
   let log = GM_getValue(L, []);
   if (!Array.isArray(log)) log = [];
@@ -28,7 +28,25 @@
   const safePath = () => location.pathname.split('/').map(v => /^[A-Za-z_-]{1,35}$/.test(v) ? v : v ? '[id]' : '').join('/');
   const visible = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const labelOf = e => textOf(e) || clean(e.getAttribute('aria-label')) || clean(e.getAttribute('title'));
-  const combatPage = () => location.pathname === '/explore';
+  const combatPage = () => /^\/(?:explore|professions)(?:\/|$)/.test(location.pathname);
+  const combatText = /\b(attack|strike|combat|battle|fight|enemy|monster|damage|health|mana|ability|abilities|cooldown|turn|victory|defeat|loot|reward|dodge|block|critical|miss|heal|gathering|woodcutting|mining|foraging|hunting|stamina|weapon|xp)\b/i;
+  const controlSelector = 'button,a,[role=button],[role=link],[role=tab],input[type=button],input[type=submit]';
+  function details(e) {
+    return {tag:e.tagName.toLowerCase(),label:labelOf(e)||clean(e.getAttribute('value')),context:context(e),
+      card:trainingCard(e),ariaSelected:clean(e.getAttribute('aria-selected')),
+      disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',
+      role:clean(e.getAttribute('role')),testId:clean(e.getAttribute('data-testid')),
+      title:clean(e.getAttribute('title')),ariaLabel:clean(e.getAttribute('aria-label'))};
+  }
+  function eventControl(e) {
+    for (const node of e.composedPath?.()||[e.target]) {
+      if (!(node instanceof Element))continue;
+      if (panel.contains(node))return null;
+      const el=node.closest(controlSelector);
+      if(el&&!panel.contains(el)&&!el.closest('form,[contenteditable=true],[role=textbox]'))return el;
+    }
+    return null;
+  }
   const recordControl = (label, ctx) => !excluded.test(label+' '+ctx) && (combatPage() || allowed.test(label+' '+ctx));
   let last = '';
   let pending = null;
@@ -58,23 +76,23 @@
     let n = e;
     for (let i=0; n && i<6; i++,n=n.parentElement) {
       const t = textOf(n);
-      if (allowed.test(t) && !excluded.test(t) && t.length<240 && (i>0 || !/^(?:meal|rest|refill|eat|drink|morale)\b/i.test(t))) return t;
+      if ((combatPage() || allowed.test(t)) && !excluded.test(t) && t.length<240 && (i>0 || !/^(?:meal|rest|refill|eat|drink|morale)\b/i.test(t))) return t;
     }
     return '';
   }
   function snapshot(reason, force=false) {
     if (!enabled || authPage()) return;
-    const controls = [...document.querySelectorAll('button, a, [role=button], [role=link]')]
-      .filter(e=>!panel.contains(e)&&visible(e))
-      .map(e=>({tag:e.tagName.toLowerCase(), label:labelOf(e), context:context(e),
-        card:trainingCard(e), ariaSelected:clean(e.getAttribute('aria-selected')), disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',
-        role:clean(e.getAttribute('role')), testId:clean(e.getAttribute('data-testid'))}))
-      .filter(e=>recordControl(e.label,e.context))
-      .slice(0,100);
+    const controls = [...document.querySelectorAll(controlSelector)]
+      .filter(e=>!panel.contains(e)&&visible(e)&&!e.closest('form,[contenteditable=true],[role=textbox]'))
+      .map(details).filter(e=>recordControl(e.label,e.context))
+      .slice(0,combatPage()?180:100);
     const stats = [...document.querySelectorAll('h1,h2,h3,h4,span,p,dt,dd,label')]
       .filter(e=>!panel.contains(e)&&visible(e)&&e.children.length===0)
       .map(textOf).filter(t=>t&&allowed.test(t)&&!excluded.test(t)&&t.length<100).slice(0,100);
-    const data = {controls,stats};
+    const battleText=combatPage()?[...new Set([...document.querySelectorAll('h1,h2,h3,h4,p,span,li,div,[role=status],[role=log]')]
+      .filter(e=>!panel.contains(e)&&visible(e)&&e.children.length===0&&!e.closest('form,[contenteditable=true]'))
+      .map(textOf).filter(t=>t&&combatText.test(t)&&!excluded.test(t)))].slice(0,100):[];
+    const data = {controls,stats,battleText};
     const sig=JSON.stringify([safePath(),data]);
     if (!force && last===sig) return;
     last=sig; add('snapshot',{reason,...data});
@@ -85,7 +103,7 @@
   const cloudStatus=document.createElement('div');
   cloud.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   cloudStatus.style.cssText='font-size:11px;color:#c6cbd1';
-  const title=document.createElement('strong'); title.textContent='VISION · v1.5';
+  const title=document.createElement('strong'); title.textContent='VISION · v1.5.1';
   const toggle=document.createElement('button'), snap=document.createElement('button'), exp=document.createElement('button'), clear=document.createElement('button'), status=document.createElement('div');
   for(const b of [toggle,snap,exp,clear]) b.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   snap.textContent='Capture snapshot';exp.textContent='Export learning log';clear.textContent='Clear log';
@@ -271,7 +289,7 @@
     putRun(null);GM_setValue(AK,true);report('Local Auto Train ON');renderLocal();step();
   };
   GM_registerMenuCommand('Vision: export local run history',()=>{
-    const payload={tool:'Vision Local',version:'1.5.0',run:getRun(),history:GM_getValue(HK,[])};
+    const payload={tool:'Vision Local',version:'1.5.1',run:getRun(),history:GM_getValue(HK,[])};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Local-'+Date.now()+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
   });
@@ -291,31 +309,31 @@
     else if(pending){clearTimeout(pending);pending=null;}
   }
   function exportLog(){
-    const payload={tool:'Vision Learning',version:'1.5.0',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
+    const payload={tool:'Vision Learning',version:'1.5.1',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Learning-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
   }
   toggle.onclick=change;snap.onclick=()=>snapshot('manual',true);exp.onclick=exportLog;
   clear.onclick=()=>{if(confirm('Clear Vision learning log?')){log=[];last='';GM_setValue(L,log);render();}};
-  document.addEventListener('click',e=>{
-    if(!enabled||authPage()||panel.contains(e.target))return;
-    const el=e.composedPath().find(n=>n instanceof Element && n.matches('button,a,[role=button],[role=link],[role=tab],input[type=button]')) || e.target.closest?.('button,a,[role=button],[role=link],[role=tab]');
-    if(!el)return;
-    const label=labelOf(el), ctx=context(el);
-    if(!recordControl(label,ctx))return;
-    add('click',{label,context:ctx,card:trainingCard(el), ariaSelected:clean(el.getAttribute('aria-selected')),tag:el.tagName.toLowerCase(),role:clean(el.getAttribute('role')),testId:clean(el.getAttribute('data-testid'))});
+  window.addEventListener('click',e=>{
+    if(!enabled||authPage())return;
+    const el=eventControl(e);if(!el)return;
+    const info=details(el);
+    if(!recordControl(info.label,info.context))return;
+    add('click',info);
     snapshot('before_action',true);
-    clearTimeout(pending);pending=setTimeout(()=>snapshot('after_action',true),1200);
+    clearTimeout(pending);
+    if(combatPage())for(const ms of [100,350,800])setTimeout(()=>snapshot('combat_update'),ms);
+    pending=setTimeout(()=>snapshot('after_action',true),1200);
   },true);
-  // Capture a touch/pointer before a rapidly replaced combat button disappears.
-  document.addEventListener('pointerdown',e=>{
-    if(!enabled||authPage()||!combatPage()||panel.contains(e.target))return;
-    const el=e.composedPath().find(n=>n instanceof Element && n.matches('button,[role=button],input[type=button]'));
-    if(!el)return;
-    const label=labelOf(el),ctx=context(el);
-    if(!recordControl(label,ctx))return;
-    add('pointerdown',{label,context:ctx,tag:el.tagName.toLowerCase(),role:clean(el.getAttribute('role')),title:clean(el.getAttribute('title')),ariaLabel:clean(el.getAttribute('aria-label')),testId:clean(el.getAttribute('data-testid')),disabled:!!el.disabled||el.getAttribute('aria-disabled')==='true'});
+  window.addEventListener('pointerdown',e=>{
+    if(!enabled||authPage()||!combatPage()||e.button!==0)return;
+    const el=eventControl(e);if(!el)return;
+    const info=details(el);
+    if(!recordControl(info.label,info.context))return;
+    add('pointerdown',{...info,pointerType:clean(e.pointerType)});
+    snapshot('before_pointer',true);
   },{capture:true,passive:true});
   // Record rapid combat state transitions even between ordinary snapshots.
   let combatTimer=null;
@@ -324,7 +342,7 @@
     if(combatTimer!==null)return;
     combatTimer=setTimeout(()=>{combatTimer=null;snapshot('combat_interface_change');},150);
   });
-  combatObserver.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['disabled','aria-disabled','aria-label','aria-selected']});
+  combatObserver.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['disabled','aria-disabled','aria-label','aria-selected','title']});
   setInterval(()=>{if(enabled)snapshot('interface_change');},1000);
   GM_registerMenuCommand('Toggle Vision Learning',change);
   GM_registerMenuCommand('Export Vision learning log',exportLog);
