@@ -100,8 +100,14 @@ def refill_morale(page, budget):
         button.click()
         budget["meals"] += 1
         budget["gold"] += price
-        page.wait_for_timeout(1500)
-        after, _ = resource(page, "Morale")
+        # A slow UI update is not a reason to submit another purchase.
+        deadline = time.monotonic() + 12
+        after = current
+        while time.monotonic() < deadline:
+            page.wait_for_timeout(750)
+            after, _ = resource(page, "Morale")
+            if after > current:
+                break
         if after <= current:
             raise RuntimeError("Morale increase not verified; no retry")
         print("Meal:", price, "gold | morale:", current, "->", after)
