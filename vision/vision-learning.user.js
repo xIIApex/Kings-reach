@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kingsreach - Vision Learning
 // @namespace    xIIApex.vision
-// @version      1.5.1
+// @version      1.5.2
 // @description  Local training and opt-in gathering/combat diagnostics.
 // @match        https://kingsreach.jqnorman.com/*
 // @run-at       document-idle
@@ -103,12 +103,123 @@
   const cloudStatus=document.createElement('div');
   cloud.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   cloudStatus.style.cssText='font-size:11px;color:#c6cbd1';
-  const title=document.createElement('strong'); title.textContent='VISION · v1.5.1';
+  const title=document.createElement('strong'); title.textContent='VISION · v1.5.2';
   const toggle=document.createElement('button'), snap=document.createElement('button'), exp=document.createElement('button'), clear=document.createElement('button'), status=document.createElement('div');
   for(const b of [toggle,snap,exp,clear]) b.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   snap.textContent='Capture snapshot';exp.textContent='Export learning log';clear.textContent='Clear log';
   status.style.cssText='font-size:11px;color:#c6cbd1';
-  panel.append(title,cloud,cloudStatus,toggle,snap,exp,clear,status);document.body.append(panel);
+  const UI='vision_learning_panel_v2';
+  let savedUI=GM_getValue(UI,{});
+  if(!savedUI||typeof savedUI!=='object')savedUI={};
+  let minimized=savedUI.minimized===true;
+  let position=Number.isFinite(savedUI.x)&&Number.isFinite(savedUI.y)?{x:savedUI.x,y:savedUI.y}:null;
+  let inBattle=false, autoCollapsed=false, drag=null;
+  const header=document.createElement('div'), body=document.createElement('div');
+  const handle=document.createElement('div'), collapse=document.createElement('button');
+  const dot=document.createElement('span');
+  header.style.cssText='display:flex;align-items:center;gap:7px;min-height:32px';
+  handle.style.cssText='display:flex;align-items:center;gap:6px;flex:1;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;min-height:32px';
+  title.style.cssText='white-space:nowrap;font-size:12px';
+  dot.style.cssText='display:inline-block;width:8px;height:8px;border-radius:50%;flex:none';
+  dot.title='Learning recording status';
+  collapse.type='button';
+  collapse.style.cssText='flex:none;width:34px;height:34px;padding:0;margin:0;border:1px solid #657580;border-radius:7px;background:#263645;color:white;font-size:21px;line-height:1;cursor:pointer;touch-action:manipulation';
+  panel.style.boxSizing='border-box';
+  panel.style.maxWidth='calc(100vw - 16px)';
+  panel.style.width='230px';
+  panel.style.maxHeight='calc(100dvh - 16px)';
+  body.style.cssText='overflow:auto;max-height:calc(100dvh - 76px)';
+  handle.append(dot,title);header.append(handle,collapse);
+  body.append(cloud,cloudStatus,toggle,snap,exp,clear,status);
+  panel.append(header,body);document.body.append(panel);
+  function saveUI(){
+    GM_setValue(UI,{minimized: autoCollapsed?false:minimized, ...(position||{})});
+  }
+  function place(){
+    const w=document.documentElement.clientWidth||innerWidth;
+    const h=document.documentElement.clientHeight||innerHeight;
+    if(position){
+      const x=Math.max(4,Math.min(position.x,w-panel.offsetWidth-4));
+      const y=Math.max(4,Math.min(position.y,h-panel.offsetHeight-4));
+      panel.style.left=x+'px';panel.style.top=y+'px';
+      panel.style.right='auto';panel.style.bottom='auto';
+    }else{
+      panel.style.left='auto';panel.style.right='10px';
+      panel.style.top=minimized?'80px':'auto';
+      panel.style.bottom=minimized?'auto':'84px';
+      const rect=panel.getBoundingClientRect();
+      if(rect.top<4){panel.style.top='4px';panel.style.bottom='auto';}
+    }
+  }
+  function renderPanel(){
+    body.style.display=minimized?'none':'block';
+    panel.style.width=minimized?'auto':'230px';
+    panel.style.padding=minimized?'5px 7px':'10px';
+    title.textContent=minimized?'VISION':'VISION · v1.5.2';
+    collapse.textContent=minimized?'+':'−';
+    collapse.title=minimized?'Expand Vision':'Minimise Vision';
+    collapse.setAttribute('aria-label',collapse.title);
+    collapse.setAttribute('aria-expanded',String(!minimized));
+    dot.style.background=enabled?'#47e0a4':'#82909e';
+    handle.title=enabled?'Learning ON — drag to move':'Learning OFF — drag to move';
+    place();
+  }
+  function togglePanel(){
+    autoCollapsed=false;
+    minimized=!minimized;
+    renderPanel();saveUI();
+  }
+  collapse.addEventListener('click',togglePanel);
+  handle.addEventListener('pointerdown',e=>{
+    if(e.button!==0)return;
+    const rect=panel.getBoundingClientRect();
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:rect.left,top:rect.top,moved:false};
+    handle.setPointerCapture(e.pointerId);
+    handle.style.cursor='grabbing';
+    e.preventDefault();
+  });
+  handle.addEventListener('pointermove',e=>{
+    if(!drag||drag.id!==e.pointerId)return;
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(!drag.moved&&Math.hypot(dx,dy)<4)return;
+    drag.moved=true;
+    position={x:drag.left+dx,y:drag.top+dy};
+    place();
+  });
+  function endDrag(e){
+    if(!drag||drag.id!==e.pointerId)return;
+    if(drag.moved){
+      const rect=panel.getBoundingClientRect();
+      position={x:rect.left,y:rect.top};
+      saveUI();
+    }
+    drag=null;handle.style.cursor='grab';
+  }
+  handle.addEventListener('pointerup',endDrag);
+  handle.addEventListener('pointercancel',endDrag);
+  handle.addEventListener('lostpointercapture',endDrag);
+  window.addEventListener('resize',place);
+  function checkBattlePanel(){
+    if(drag)return;
+    let fighting=false;
+    if(combatPage()){
+      const labels=[...document.querySelectorAll('button,[role=button]')]
+        .filter(e=>!panel.contains(e)&&visible(e)).map(labelOf);
+      fighting=labels.some(t=>/^Strike(?:\s+Free)?$/i.test(t))&&labels.some(t=>/^Flee$/i.test(t));
+    }
+    if(fighting===inBattle)return;
+    inBattle=fighting;
+    if(fighting&&!minimized){
+      minimized=true;autoCollapsed=true;renderPanel();
+    }else if(!fighting&&autoCollapsed){
+      autoCollapsed=false;minimized=false;renderPanel();
+    }
+  }
+  GM_registerMenuCommand('Vision: minimise / expand panel',togglePanel);
+  GM_registerMenuCommand('Vision: reset panel position',()=>{
+    position=null;minimized=false;autoCollapsed=false;renderPanel();saveUI();
+  });
+  renderPanel();
   // Local automation is independent of Learning and uses only visible game controls.
   const AK='vision_local_auto_v1', SK='vision_local_run_v1', HK='vision_local_history_v1';
   const HOUR=3600000, STAT='Vitality', MAX_PRICE=100, MAX_MEALS=10;
@@ -289,7 +400,7 @@
     putRun(null);GM_setValue(AK,true);report('Local Auto Train ON');renderLocal();step();
   };
   GM_registerMenuCommand('Vision: export local run history',()=>{
-    const payload={tool:'Vision Local',version:'1.5.1',run:getRun(),history:GM_getValue(HK,[])};
+    const payload={tool:'Vision Local',version:'1.5.2',run:getRun(),history:GM_getValue(HK,[])};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Local-'+Date.now()+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
   });
@@ -302,6 +413,8 @@
     toggle.style.background=enabled?'#245b43':'#59363a';
     status.textContent=log.length+' events saved locally';
     snap.disabled=!enabled;
+    dot.style.background=enabled?'#47e0a4':'#82909e';
+    handle.title=enabled?'Learning ON — drag to move':'Learning OFF — drag to move';
   }
   function change(){
     enabled=!enabled;GM_setValue(K,enabled);render();
@@ -309,7 +422,7 @@
     else if(pending){clearTimeout(pending);pending=null;}
   }
   function exportLog(){
-    const payload={tool:'Vision Learning',version:'1.5.1',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
+    const payload={tool:'Vision Learning',version:'1.5.2',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Learning-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
@@ -338,12 +451,14 @@
   // Record rapid combat state transitions even between ordinary snapshots.
   let combatTimer=null;
   const combatObserver=new MutationObserver(changes=>{
-    if(!enabled||authPage()||!combatPage()||changes.every(c=>panel.contains(c.target)))return;
+    if(changes.every(c=>panel.contains(c.target)))return;
+    if(!enabled||authPage()||!combatPage())return;
     if(combatTimer!==null)return;
-    combatTimer=setTimeout(()=>{combatTimer=null;snapshot('combat_interface_change');},150);
+    combatTimer=setTimeout(()=>{combatTimer=null;checkBattlePanel();snapshot('combat_interface_change');},150);
   });
   combatObserver.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['disabled','aria-disabled','aria-label','aria-selected','title']});
-  setInterval(()=>{if(enabled)snapshot('interface_change');},1000);
+  setInterval(()=>{checkBattlePanel();if(enabled)snapshot('interface_change');},1000);
+  checkBattlePanel();
   GM_registerMenuCommand('Toggle Vision Learning',change);
   GM_registerMenuCommand('Export Vision learning log',exportLog);
   render();if(enabled)snapshot('page_loaded',true);
