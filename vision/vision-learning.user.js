@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kingsreach - Vision Learning
 // @namespace    xIIApex.vision
-// @version      1.5.2
+// @version      1.5.3
 // @description  Local training and opt-in gathering/combat diagnostics.
 // @match        https://kingsreach.jqnorman.com/*
 // @run-at       document-idle
@@ -80,6 +80,89 @@
     }
     return '';
   }
+  // Numeric combat bars are often plain text beside icons, not buttons.
+  // Keep exact numeric pairs, including unlabelled bars, without dumping page HTML.
+  function combatVitals(){
+    if(!combatPage())return null;
+    const els=[...document.querySelectorAll('main *,section *,article *,div,span,p,strong,b,small,[role=progressbar]')].filter(e=>!panel.contains(e)&&visible(e)&&!e.closest('form,[contenteditable=true],[role=textbox],nav,footer'));
+    const fraction=/^(?:(Health|HP|Mana|Stamina|Energy|Vigor|Morale|Experience|XP)\s*:?\s*)?([\d,]+)\s*\/\s*([\d,]+)$/i;
+    function parse(raw){
+      const m=fraction.exec(String(raw||'').replace(/\s+/g,' ').trim());
+      if(!m)return null;
+      const current=Number(m[2].replace(/,/g,'')),max=Number(m[3].replace(/,/g,''));
+      return Number.isSafeInteger(current)&&Number.isSafeInteger(max)&&max>0&&current>=0&&current<=max?{label:m[1]||'',current,max}:null;
+    }
+    const matches=[];
+    for(const e of els){
+      const text=String(e.innerText||'').replace(/\s+/g,' ').trim();
+      if(text.length>90)continue;
+      let v=parse(text)||parse(e.getAttribute('aria-label'))||parse(e.getAttribute('aria-valuetext'));
+      if(!v&&e.getAttribute('role')==='progressbar'){
+        const a=e.getAttribute('aria-valuenow'),b=e.getAttribute('aria-valuemax');
+        if(a!==null&&b!==null)v=parse(a+'/'+b);
+      }
+      if(v)matches.push({e,...v});
+    }
+    // Remove duplicate ancestors that expose the very same numeric bar.
+    const bars=matches.filter(a=>!matches.some(b=>a.e!==b.e&&a.e.contains(b.e)&&a.current===b.current&&a.max===b.max));
+    const turns=els.filter(e=>/^Turn\s+\d+$/i.test(String(e.innerText||'').trim()));
+    let frame=null,turn=null;
+    for(const t of turns){
+      const n=Number(t.innerText.match(/\d+/)[0]);
+      for(let p=t.parentElement;p&&p!==document.body;p=p.parentElement){
+        const tx=String(p.innerText||'');
+        const bs=bars.filter(b=>p.contains(b.e));
+        if(/\bApex\b/i.test(tx)&&/\bPaladin\b/i.test(tx)&&bs.length===3){
+          frame=p;turn=n;break;
+        }
+      }
+      if(frame)break;
+    }
+    const scoped=frame?bars.filter(b=>frame.contains(b.e)):bars;
+    function describe(b){
+      let ownerContext='';
+      for(let p=b.e.parentElement,i=0;p&&p!==document.body&&i<6;p=p.parentElement,i++){
+        const t=String(p.innerText||'').replace(/\s+/g,' ').trim();
+        if(t.length>220||excluded.test(t))break;
+        ownerContext=clean(t);
+        if(/\bApex\b|\bLevel\s+\d+\b/i.test(t))break;
+      }
+      const hints=[b.e.getAttribute('aria-label'),b.e.getAttribute('title'),b.e.parentElement?.getAttribute('title'),b.e.parentElement?.getAttribute('aria-label')].map(clean).filter(t=>t&&!excluded.test(t));
+      return {label:b.label,current:b.current,max:b.max,tag:b.e.tagName.toLowerCase(),hints,context:ownerContext};
+    }
+    let playerHealth=null,playerMana=null,enemyHealth=null,confidence='unassigned';
+    if(frame){
+      // On the recorded combat screen Apex's two bars share a player card;
+      // health is above mana. The opposing card contains exactly one bar.
+      for(let p=scoped[0]?.e;p&&p!==frame;p=p.parentElement){
+        const tx=String(p.innerText||'');
+        const owned=scoped.filter(b=>p.contains(b.e));
+        if(owned.length!==2||!/\bApex\b/i.test(tx)||!/\bPaladin\b/i.test(tx))continue;
+        const sorted=owned.slice().sort((a,b)=>a.e.getBoundingClientRect().top-b.e.getBoundingClientRect().top);
+        if(sorted[0].e.getBoundingClientRect().top>=sorted[1].e.getBoundingClientRect().top)continue;
+        const enemy=scoped.filter(b=>!p.contains(b.e));
+        if(enemy.length!==1)continue;
+        playerHealth=describe(sorted[0]);playerMana=describe(sorted[1]);enemyHealth=describe(enemy[0]);
+        confidence='player-card-order';break;
+      }
+      // Try the other player bar if DOM order differs from visual order.
+      if(!playerHealth){
+        for(const candidate of scoped){
+          for(let p=candidate.e.parentElement;p&&p!==frame;p=p.parentElement){
+            const tx=String(p.innerText||'');
+            const owned=scoped.filter(b=>p.contains(b.e));
+            if(owned.length!==2||!/\bApex\b/i.test(tx)||!/\bPaladin\b/i.test(tx))continue;
+            owned.sort((a,b)=>a.e.getBoundingClientRect().top-b.e.getBoundingClientRect().top);
+            if(owned[0].e.getBoundingClientRect().top>=owned[1].e.getBoundingClientRect().top)continue;
+            playerHealth=describe(owned[0]);playerMana=describe(owned[1]);enemyHealth=describe(scoped.find(b=>!p.contains(b.e)));
+            confidence='player-card-order';break;
+          }
+          if(playerHealth)break;
+        }
+      }
+    }
+    return {turn,confidence,playerHealth,playerMana,enemyHealth,bars:scoped.slice(0,24).map(describe)};
+  }
   function snapshot(reason, force=false) {
     if (!enabled || authPage()) return;
     const controls = [...document.querySelectorAll(controlSelector)]
@@ -92,7 +175,7 @@
     const battleText=combatPage()?[...new Set([...document.querySelectorAll('h1,h2,h3,h4,p,span,li,div,[role=status],[role=log]')]
       .filter(e=>!panel.contains(e)&&visible(e)&&e.children.length===0&&!e.closest('form,[contenteditable=true]'))
       .map(textOf).filter(t=>t&&combatText.test(t)&&!excluded.test(t)))].slice(0,100):[];
-    const data = {controls,stats,battleText};
+    const data = {controls,stats,battleText,combatVitals:combatVitals()};
     const sig=JSON.stringify([safePath(),data]);
     if (!force && last===sig) return;
     last=sig; add('snapshot',{reason,...data});
@@ -103,7 +186,7 @@
   const cloudStatus=document.createElement('div');
   cloud.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   cloudStatus.style.cssText='font-size:11px;color:#c6cbd1';
-  const title=document.createElement('strong'); title.textContent='VISION · v1.5.2';
+  const title=document.createElement('strong'); title.textContent='VISION · v1.5.3';
   const toggle=document.createElement('button'), snap=document.createElement('button'), exp=document.createElement('button'), clear=document.createElement('button'), status=document.createElement('div');
   for(const b of [toggle,snap,exp,clear]) b.style.cssText='display:block;width:100%;margin:6px 0;padding:8px;border:1px solid #657580;border-radius:6px;background:#263645;color:white;cursor:pointer';
   snap.textContent='Capture snapshot';exp.textContent='Export learning log';clear.textContent='Clear log';
@@ -155,7 +238,7 @@
     body.style.display=minimized?'none':'block';
     panel.style.width=minimized?'auto':'230px';
     panel.style.padding=minimized?'5px 7px':'10px';
-    title.textContent=minimized?'VISION':'VISION · v1.5.2';
+    title.textContent=minimized?'VISION':'VISION · v1.5.3';
     collapse.textContent=minimized?'+':'−';
     collapse.title=minimized?'Expand Vision':'Minimise Vision';
     collapse.setAttribute('aria-label',collapse.title);
@@ -400,7 +483,7 @@
     putRun(null);GM_setValue(AK,true);report('Local Auto Train ON');renderLocal();step();
   };
   GM_registerMenuCommand('Vision: export local run history',()=>{
-    const payload={tool:'Vision Local',version:'1.5.2',run:getRun(),history:GM_getValue(HK,[])};
+    const payload={tool:'Vision Local',version:'1.5.3',run:getRun(),history:GM_getValue(HK,[])};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Local-'+Date.now()+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
   });
@@ -422,7 +505,7 @@
     else if(pending){clearTimeout(pending);pending=null;}
   }
   function exportLog(){
-    const payload={tool:'Vision Learning',version:'1.5.2',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
+    const payload={tool:'Vision Learning',version:'1.5.3',exportedAt:new Date().toISOString(),eventCount:log.length,events:log};
     const u=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
     const a=document.createElement('a');a.href=u;a.download='Vision-Learning-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
